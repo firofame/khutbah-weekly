@@ -27,6 +27,9 @@ MODELS = [
 ]
 KEY_FILE = Path.home() / ".config/khutbah/gemini_api_key"
 RETRY_WAITS = [120, 300]  # seconds between rounds when every model refused
+# The weaker models tend to summarize. A full translation came out at 1.1x the length
+# of the Arabic, summaries at 0.4-0.6x, so anything under this counts as condensed.
+MIN_LENGTH_RATIO = 0.8
 # Free tier: ~20 requests/day per model, so keep total attempts per run low.
 
 
@@ -67,11 +70,14 @@ def translate(transcript):
     # Search helps it find the exact meaning of quoted verses and hadith, but the
     # free tier often has no search quota; then carry on without it.
     search = True
+    short = {}  # condensed translations by model, used only if nothing better turns up
     for rnd, wait in enumerate([0] + RETRY_WAITS):
         if wait:
-            log(f"All models busy; retrying in {wait}s ({rnd}/{len(RETRY_WAITS)})")
+            log(f"No full translation yet; retrying in {wait}s ({rnd}/{len(RETRY_WAITS)})")
             time.sleep(wait)
         for model in MODELS:
+            if model in short:
+                continue
             name = model.removeprefix("models/")
             while True:
                 try:
@@ -83,8 +89,13 @@ def translate(transcript):
                         generation_config={"max_output_tokens": 65536,
                                            "thinking_level": "high"},
                     )
+                    text = output_text(interaction)
+                    if len(text) < MIN_LENGTH_RATIO * len(transcript):
+                        log(f"{name}: condensed ({len(text)} chars from {len(transcript)}), trying next")
+                        short[model] = text
+                        break
                     log(f"Translated with {name}{'' if search else ' (no search)'}")
-                    return output_text(interaction)
+                    return text
                 except Exception as e:
                     kind = error_kind(e)
                     if kind is None:
@@ -95,6 +106,11 @@ def translate(transcript):
                         continue
                     log(f"{name}: {'out of quota' if kind == 'quota' else 'busy'}, trying next")
                     break
+        if len(short) == len(MODELS):
+            break
+    if short:
+        log("Only condensed translations available; using the longest")
+        return max(short.values(), key=len)
     sys.exit("Every model is busy or out of quota; try again later")
 
 
