@@ -135,7 +135,10 @@ def speak(text):
                 except Exception as e:
                     log(f"  {model} failed: {str(e)[:600]}")
                     continue
-                c = r.candidates[0]
+                c = r.candidates[0] if r.candidates else None
+                if not c or not c.content or not c.content.parts:  # e.g. blocked
+                    log(f"  {model} returned no audio")
+                    continue
                 if c.finish_reason == types.FinishReason.MAX_TOKENS:
                     log(f"  {len(piece)} characters is too long for one request")
                     return None
