@@ -101,15 +101,15 @@ def ask(contents):
                 return text.strip()
             log(f"  {model}: empty answer")
         except Exception as e:
-            log(f"  {model} failed: {str(e)[:200]}")
+            log(f"  {model} failed: {str(e)[:600]}")
     sys.exit("Every model failed")
 
 
 def speak(text):
-    """MP3 of the text, voiced in ~2,000-character pieces and joined with ffmpeg."""
+    """MP3 of the text, voiced in ~6,000-character pieces (few requests: the free TTS quota is small) and joined with ffmpeg."""
     pieces, cur = [], ""
     for para in filter(None, (p.strip() for p in text.split("\n\n"))):
-        if cur and len(cur) + len(para) > 2000:
+        if cur and len(cur) + len(para) > 6000:
             pieces.append(cur)
             cur = ""
         cur = f"{cur}\n\n{para}".strip()
@@ -134,7 +134,7 @@ def speak(text):
                         break
                     log("  TTS returned no audio")
                 except Exception as e:
-                    log(f"  TTS failed: {str(e)[:200]}")
+                    log(f"  TTS failed: {str(e)[:600]}")
             else:
                 sys.exit("TTS failed")
             part = Path(tmp) / f"{i:03}.wav"  # each reply is a complete WAV
