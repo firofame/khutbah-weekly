@@ -6,7 +6,7 @@
 
 With no URL it takes the latest "خطبتي وصلاة الجمعة" upload on Saudi Quran TV
 (@saudiqurantv). It writes to out/: arabic.txt (transcript), malayalam.txt
-(translation), malayalam.mp3 (voice note) and info.json (url, title, tag).
+(the two khutbahs in Malayalam, without the duas and salah), malayalam.mp3 (voice note) and info.json (url, title, tag).
 
 Needs google-genai, ffmpeg and GEMINI_API_KEY.
 """
@@ -106,37 +106,72 @@ def ask(contents):
 
 
 def speak(text):
-    """MP3 of the text, voiced in ~6,000-character pieces (few requests: the free TTS quota is small) and joined with ffmpeg."""
-    pieces, cur = [], ""
-    for para in filter(None, (p.strip() for p in text.split("\n\n"))):
-        if cur and len(cur) + len(para) > 6000:
-            pieces.append(cur)
-            cur = ""
-        cur = f"{cur}\n\n{para}".strip()
-    pieces.append(cur)
+    """MP3 of the text, in as few TTS requests as possible, joined with ffmpeg.
 
+    It first asks for the whole text in one go. A request that comes back cut short
+    (the model's output limit) or is refused as too long is split in two, at the
+    line between the khutbahs if there is one, else at the paragraph nearest the middle.
+    """
     config = types.GenerateContentConfig(
         response_modalities=["audio"],
         speech_config=types.SpeechConfig(voice_config=types.VoiceConfig(
             prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=VOICE))))
+
+    def tts(piece):
+        """Complete WAV of the piece, or None if it is too long for one request."""
+        for wait in (0, 60, 180):  # the TTS model is often busy
+            time.sleep(wait)
+            try:
+                r = client.models.generate_content(
+                    model=TTS_MODEL, contents="## Transcript:\n" + piece, config=config)
+            except genai.errors.ClientError as e:
+                if e.code == 400:  # too long for one request
+                    log(f"  TTS refused {len(piece)} characters: {str(e)[:300]}")
+                    return None
+                log(f"  TTS failed: {str(e)[:600]}")
+                continue
+            except Exception as e:
+                log(f"  TTS failed: {str(e)[:600]}")
+                continue
+            c = r.candidates[0]
+            if c.finish_reason == types.FinishReason.MAX_TOKENS:
+                log(f"  {len(piece)} characters is too long for one request")
+                return None
+            audio = b"".join(p.inline_data.data for p in c.content.parts
+                             if p.inline_data and p.inline_data.data)
+            if audio:
+                log(f"  voiced {len(piece)} characters")
+                return audio
+            log("  TTS returned no audio")
+        sys.exit("TTS failed")
+
+    too_long = float("inf")  # shortest piece so far that didn't fit; don't try that size again
+
+    def say(piece):
+        """WAVs for the piece, splitting it until each part fits one request."""
+        nonlocal too_long
+        if len(piece) < too_long:
+            audio = tts(piece.replace("\n---\n", "\n\n"))
+            if audio:
+                return [audio]
+            too_long = len(piece)
+        if "\n---\n" in piece:
+            parts = piece.split("\n---\n", 1)
+        else:
+            paras = [p for p in piece.split("\n\n") if p.strip()]
+            if len(paras) < 2:
+                paras = re.split(r"(?<=[.?!])\s+", piece)
+            if len(paras) < 2:
+                sys.exit("TTS failed: one sentence is too long")
+            sizes = [sum(len(p) for p in paras[:i]) for i in range(1, len(paras))]
+            cut = min(range(len(sizes)), key=lambda i: abs(sizes[i] - len(piece) / 2)) + 1
+            parts = ["\n\n".join(paras[:cut]), "\n\n".join(paras[cut:])]
+        return say(parts[0].strip()) + say(parts[1].strip())
+
+    wavs = say(text)
     with tempfile.TemporaryDirectory() as tmp:
         listing = Path(tmp) / "parts.txt"
-        for i, piece in enumerate(pieces, 1):
-            log(f"  part {i}/{len(pieces)}")
-            for wait in (0, 60, 180):  # the TTS model is often busy
-                time.sleep(wait)
-                try:
-                    r = client.models.generate_content(
-                        model=TTS_MODEL, contents="## Transcript:\n" + piece, config=config)
-                    audio = b"".join(p.inline_data.data for p in r.candidates[0].content.parts
-                                     if p.inline_data and p.inline_data.data)
-                    if audio:
-                        break
-                    log("  TTS returned no audio")
-                except Exception as e:
-                    log(f"  TTS failed: {str(e)[:600]}")
-            else:
-                sys.exit("TTS failed")
+        for i, audio in enumerate(wavs, 1):
             part = Path(tmp) / f"{i:03}.wav"  # each reply is a complete WAV
             part.write_bytes(audio)
             with listing.open("a") as f:
@@ -170,7 +205,9 @@ def main():
     (OUT / "arabic.txt").write_text(arabic + "\n")
 
     log("Translating...")
-    malayalam = ask(f"Translate to Malayalam:\n\n{arabic}")
+    malayalam = ask("Translate the first khutbah and the second khutbah to Malayalam. "
+                    "Leave out the duas and the salah. Put a line with only --- between "
+                    f"the two khutbahs.\n\n{arabic}")
     (OUT / "malayalam.txt").write_text(malayalam + "\n")
 
     log("Voicing...")

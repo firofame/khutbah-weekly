@@ -10,8 +10,8 @@ Each release is tagged by Hijri date (e.g. `khutbah-1448-06-24`) and has the voi
 
 1. Finds the latest "خطبتي وصلاة الجمعة" upload from the channel's Videos page, or takes a YouTube link.
 2. Gives Gemini the YouTube link to transcribe the Arabic (nothing is downloaded).
-3. Translates it to Malayalam.
-4. Reads it aloud with Gemini TTS (`gemini-3.8-flash-tts`, voice Arlo) into an mp3, in ~6,000-character pieces to stay within the free daily TTS quota.
+3. Translates the first and second khutbah to Malayalam, leaving out the duas and the salah.
+4. Reads it aloud with Gemini TTS (`gemini-3.8-flash-tts`, voice Arlo) into an mp3, in as few requests as possible: it first sends both khutbahs in one request, and splits a request in two only when it comes back cut short or is refused as too long (first at the line between the khutbahs, then at the paragraph nearest the middle).
 
 Transcribing and translating try `gemini-4-hydrogen`, then `gemini-3.8-flash`, `gemini-3.5-flash` and `gemini-3.1-flash-lite`, moving on when one fails.
 
