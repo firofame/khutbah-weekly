@@ -1,6 +1,4 @@
-last_sent.txt
-khutbah.log
-.venv/
+out/
+notes.md
 __pycache__/
-work/
-last_voice.txt
+.venv/

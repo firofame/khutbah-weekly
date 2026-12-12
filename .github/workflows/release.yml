@@ -1,17 +1,11 @@
-# Makes the Malayalam voice note of the latest Friday khutbah and publishes it
-# as a GitHub release, one per khutbah. Runs on Fridays after the khutbah is
-# usually uploaded, or by hand (Actions > Khutbah release > Run workflow) with
-# an optional YouTube link.
-#
-# Needs the repo secret GEMINI_API_KEY. YouTube blocks yt-dlp on GitHub's
-# servers, so this finds the khutbah from the channel's RSS feed and gives
-# Gemini the YouTube link instead of downloading the audio.
+# Publishes the Malayalam voice note of the Friday khutbah as a GitHub release.
+# Runs on Fridays, or by hand (Actions > Khutbah release > Run workflow).
+# Needs the repo secret GEMINI_API_KEY.
 name: Khutbah release
 
 on:
   schedule:
-    # Fridays 16:00-19:00 IST (10:30-13:30 UTC). GitHub can start these late;
-    # later runs do nothing once the release exists.
+    # Fridays 16:00-19:00 IST. Later runs do nothing once the release exists.
     - cron: "30 10 * * 5"
     - cron: "30 11 * * 5"
     - cron: "30 12 * * 5"
@@ -19,128 +13,36 @@ on:
   workflow_dispatch:
     inputs:
       url:
-        description: "YouTube link of a khutbah (leave blank for the latest)"
-        required: false
+        description: "YouTube link (blank for the latest khutbah)"
         default: ""
 
 permissions:
   contents: write
 
-concurrency:
-  group: khutbah-release
-  cancel-in-progress: false
-
 jobs:
   release:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
     env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       GH_TOKEN: ${{ github.token }}
+      URL: ${{ inputs.url }}
     steps:
       - uses: actions/checkout@v4
-
-      - name: Find the khutbah
-        id: find
-        env:
-          URL: ${{ inputs.url }}
-        run: |
-          mkdir -p work
-          if [ -n "$URL" ]; then
-            python3 latest_khutbah.py "$URL" --json --verbose > info.json
-          else
-            python3 latest_khutbah.py --rss --json --verbose > info.json
-          fi
-          id=$(jq -r .id info.json)
-          hijri=$(jq -r .hijri info.json)
-          if [ -n "$hijri" ]; then
-            tag="khutbah-$(echo "$hijri" | awk -F/ '{printf "%s-%02d-%02d", $1, $2, $3}')"
-          else
-            tag="khutbah-$id"
-          fi
-          {
-            echo "url=$(jq -r .url info.json)"
-            echo "id=$id"
-            echo "hijri=$hijri"
-            echo "tag=$tag"
-          } >> "$GITHUB_OUTPUT"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            echo "Release $tag already exists; nothing to do."
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Set up Python
-        if: steps.find.outputs.exists != 'true'
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
-      - name: Install google-genai and ffmpeg
-        if: steps.find.outputs.exists != 'true'
-        run: |
+      - run: |
           pip install -q google-genai
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg > /dev/null
-
-      # Finished steps are kept between runs, so a rerun after a failure
-      # doesn't spend Gemini quota on them again.
-      - name: Restore finished steps
-        if: steps.find.outputs.exists != 'true'
-        uses: actions/cache/restore@v4
-        with:
-          path: work
-          key: work-${{ steps.find.outputs.id }}-${{ github.run_id }}
-          restore-keys: work-${{ steps.find.outputs.id }}-
-
-      - name: Transcribe, translate and voice
-        if: steps.find.outputs.exists != 'true'
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          URL: ${{ steps.find.outputs.url }}
-          ID: ${{ steps.find.outputs.id }}
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
+      - name: Make the voice note and publish it
         run: |
-          if [ -z "$GEMINI_API_KEY" ]; then
-            echo "::error::Add the GEMINI_API_KEY repository secret first."
-            exit 1
+          python3 khutbah.py ${URL:+"$URL"} --info
+          tag=$(jq -r .tag out/info.json)
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "$tag is already published"
+            exit 0
           fi
-          step() {  # step OUTPUT CMD...: run CMD unless OUTPUT already exists
-            local file=$1; shift
-            [ -s "$file" ] && { echo "Already done: $file"; return 0; }
-            "$@" > /dev/null || { rm -f "$file"; return 1; }
-          }
-          step "work/$ID.ar.txt"  python3 transcribe.py "$URL" --youtube -o "work/$ID.ar.txt"
-          step "work/$ID.ml.txt"  python3 translate.py "work/$ID.ar.txt" -o "work/$ID.ml.txt"
-          step "work/$ID.ml.ogg"  python3 tts.py "work/$ID.ml.txt" -o "work/$ID.ml.ogg"
-          step "work/$ID.ml.mp3"  ffmpeg -loglevel error -y -i "work/$ID.ml.ogg" \
-            -c:a libmp3lame -q:a 5 "work/$ID.ml.mp3"
-
-      - name: Save finished steps
-        if: always() && steps.find.outputs.id != '' && steps.find.outputs.exists != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@v4
-        with:
-          path: work
-          key: work-${{ steps.find.outputs.id }}-${{ github.run_id }}
-
-      - name: Publish the release
-        if: steps.find.outputs.exists != 'true'
-        env:
-          URL: ${{ steps.find.outputs.url }}
-          ID: ${{ steps.find.outputs.id }}
-          TAG: ${{ steps.find.outputs.tag }}
-          HIJRI: ${{ steps.find.outputs.hijri }}
-        run: |
-          mkdir -p out
-          cp "work/$ID.ml.ogg" "out/$TAG-malayalam.ogg"
-          cp "work/$ID.ml.mp3" "out/$TAG-malayalam.mp3"
-          cp "work/$ID.ml.txt" "out/$TAG-malayalam.txt"
-          cp "work/$ID.ar.txt" "out/$TAG-arabic.txt"
-          title="Jumu'ah Khutbah ${HIJRI:+$HIJRI AH }– Malayalam"
-          {
-            echo "Friday khutbah from Masjid al-Haram, Makkah, translated into Malayalam."
-            echo
-            jq -r '.title | select(. != "")' info.json
-            echo "$URL"
-            echo
-            echo "Play the .ogg or .mp3 below. The translation is made by AI and may have mistakes."
-          } > notes.md
-          gh release create "$TAG" out/* --title "$title" --notes-file notes.md --target "$GITHUB_SHA"
+          python3 khutbah.py ${URL:+"$URL"}
+          jq -r '"\(.title)\n\n\(.url)"' out/info.json > notes.md
+          gh release create "$tag" out/malayalam.mp3 out/malayalam.txt out/arabic.txt \
+            --title "$tag" --notes-file notes.md

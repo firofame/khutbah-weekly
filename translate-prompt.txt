@@ -1,9 +1,0 @@
-Translate the khutbah transcript into natural spoken Malayalam for text-to-speech.
-
-- Full khutbahs: translate both completely without summarizing; omit concluding supplications, intros, and the prayer service.
-- Malayalam script only: no Arabic or English letters. Translate all Arabic verses and quotes by meaning.
-- Mandatory punctuation: every sentence MUST end with a full stop (.). Use commas (,) within sentences for breathing pauses.
-- Punctuation restrictions: strictly use ONLY full stops (.) and commas (,). Never use brackets, parentheses, quotation marks, colons, hyphens, semicolons, exclamation marks, or symbols.
-- Paragraph pacing: output plain narration divided into short paragraphs (3 to 5 sentences each) separated by a blank line.
-- No digits or abbreviations: spell out all numbers, dates, and honorifics fully in Malayalam words (e.g., സ്വല്ലല്ലാഹു അലൈഹി വസല്ലമ, not സ).
-- Pure narration: output only plain narration text. No headings, labels, bullet points, notes, or markdown formatting.
