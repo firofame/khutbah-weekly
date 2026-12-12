@@ -26,7 +26,8 @@ from google.genai import types
 HANDLE = "saudiqurantv"
 # Tried in order; if one fails (busy, out of quota, ...) the next one is used.
 MODELS = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.1-flash-lite"]
-TTS_MODEL = "gemini-3.8-flash-tts"
+# Voice models, tried in order; the Lite model is the fallback when the first fails (e.g. out of quota).
+TTS_MODELS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]
 VOICE = "Arlo"
 OUT = Path("out")
 
@@ -119,30 +120,31 @@ def speak(text):
 
     def tts(piece):
         """Complete WAV of the piece, or None if it is too long for one request."""
-        for wait in (0, 60, 180):  # the TTS model is often busy
+        for wait in (0, 60, 180):  # the TTS models are often busy
             time.sleep(wait)
-            try:
-                r = client.models.generate_content(
-                    model=TTS_MODEL, contents="## Transcript:\n" + piece, config=config)
-            except genai.errors.ClientError as e:
-                if e.code == 400:  # too long for one request
-                    log(f"  TTS refused {len(piece)} characters: {str(e)[:300]}")
+            for model in TTS_MODELS:
+                try:
+                    r = client.models.generate_content(
+                        model=model, contents="## Transcript:\n" + piece, config=config)
+                except genai.errors.ClientError as e:
+                    if e.code == 400 and "token" in str(e).lower():  # too long for one request
+                        log(f"  {model} refused {len(piece)} characters: {str(e)[:300]}")
+                        return None
+                    log(f"  {model} failed: {str(e)[:600]}")
+                    continue
+                except Exception as e:
+                    log(f"  {model} failed: {str(e)[:600]}")
+                    continue
+                c = r.candidates[0]
+                if c.finish_reason == types.FinishReason.MAX_TOKENS:
+                    log(f"  {len(piece)} characters is too long for one request")
                     return None
-                log(f"  TTS failed: {str(e)[:600]}")
-                continue
-            except Exception as e:
-                log(f"  TTS failed: {str(e)[:600]}")
-                continue
-            c = r.candidates[0]
-            if c.finish_reason == types.FinishReason.MAX_TOKENS:
-                log(f"  {len(piece)} characters is too long for one request")
-                return None
-            audio = b"".join(p.inline_data.data for p in c.content.parts
-                             if p.inline_data and p.inline_data.data)
-            if audio:
-                log(f"  voiced {len(piece)} characters")
-                return audio
-            log("  TTS returned no audio")
+                audio = b"".join(p.inline_data.data for p in c.content.parts
+                                 if p.inline_data and p.inline_data.data)
+                if audio:
+                    log(f"  voiced {len(piece)} characters with {model}")
+                    return audio
+                log(f"  {model} returned no audio")
         sys.exit("TTS failed")
 
     too_long = float("inf")  # shortest piece so far that didn't fit; don't try that size again
