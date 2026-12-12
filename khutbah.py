@@ -6,7 +6,7 @@
 
 With no URL it takes the latest "خطبتي وصلاة الجمعة" upload on Saudi Quran TV
 (@saudiqurantv). It writes to out/: arabic.txt (transcript), malayalam.txt
-(translation), malayalam.mp3 (voice note) and info.json (url, title, tag).
+(the two khutbahs in Malayalam, without the duas and salah), malayalam.mp3 (voice note) and info.json (url, title, tag).
 
 Needs google-genai, ffmpeg and GEMINI_API_KEY.
 """
@@ -16,8 +16,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
-import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from google import genai
@@ -39,24 +39,49 @@ def log(msg):
 
 
 def fetch(url):
+    """Page text; retry when YouTube answers 5xx."""
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0", "Accept-Language": "en"})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return r.read().decode()
+    for wait in (10, 30, 0):
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return r.read().decode()
+        except urllib.error.HTTPError as e:
+            if e.code < 500 or not wait:
+                raise
+            log(f"  {url}: HTTP {e.code}, retrying in {wait}s")
+            time.sleep(wait)
 
 
 def latest_khutbah():
-    """(url, title) of the newest Friday khutbah in the channel's RSS feed."""
-    page = fetch(f"https://www.youtube.com/@{HANDLE}")
-    channel = (re.search(r'"externalId":"(UC[\w-]{22})"', page)
-               or re.search(r'rel="canonical" href="https://www\.youtube\.com/channel/(UC[\w-]{22})"', page)
-               ).group(1)
-    feed = ET.fromstring(fetch(f"https://www.youtube.com/feeds/videos.xml?channel_id={channel}"))
-    ns = {"a": "http://www.w3.org/2005/Atom", "yt": "http://www.youtube.com/xml/schemas/2015"}
-    for entry in feed.findall("a:entry", ns):  # newest first
-        title = entry.findtext("a:title", "", ns)
+    """(url, title) of the newest Friday khutbah on the channel's Videos tab.
+
+    YouTube's RSS feed answers 503 to GitHub's servers, but the channel page loads,
+    so this reads the video list embedded in it (newest first).
+    """
+    page = fetch(f"https://www.youtube.com/@{HANDLE}/videos")
+    start = page.index("ytInitialData = ") + len("ytInitialData = ")
+    data, _ = json.JSONDecoder().raw_decode(page, start)
+    for vid, title in videos(data):
         if re.search(r"خطب(?:ة|تي)\s+وصلاة\s+الجمعة", title):
-            return f"https://www.youtube.com/watch?v={entry.findtext('yt:videoId', '', ns)}", title
+            return f"https://www.youtube.com/watch?v={vid}", title
     sys.exit("No Friday khutbah in the channel's latest uploads")
+
+
+def videos(node):
+    """(id, title) of every video in YouTube's page data, in page order."""
+    if isinstance(node, dict):
+        title = node.get("title")
+        if "videoId" in node and isinstance(title, dict):  # videoRenderer
+            yield node["videoId"], title.get("simpleText") or "".join(
+                r.get("text", "") for r in title.get("runs", []))
+        elif "contentId" in node and "metadata" in node:  # lockupViewModel
+            meta = node["metadata"].get("lockupMetadataViewModel", {})
+            yield node["contentId"], meta.get("title", {}).get("content", "")
+        for v in node.values():
+            yield from videos(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from videos(v)
 
 
 def title_of(url):
@@ -76,42 +101,77 @@ def ask(contents):
                 return text.strip()
             log(f"  {model}: empty answer")
         except Exception as e:
-            log(f"  {model} failed: {str(e)[:200]}")
+            log(f"  {model} failed: {str(e)[:600]}")
     sys.exit("Every model failed")
 
 
 def speak(text):
-    """MP3 of the text, voiced in ~2,000-character pieces and joined with ffmpeg."""
-    pieces, cur = [], ""
-    for para in filter(None, (p.strip() for p in text.split("\n\n"))):
-        if cur and len(cur) + len(para) > 2000:
-            pieces.append(cur)
-            cur = ""
-        cur = f"{cur}\n\n{para}".strip()
-    pieces.append(cur)
+    """MP3 of the text, in as few TTS requests as possible, joined with ffmpeg.
 
+    It first asks for the whole text in one go. A request that comes back cut short
+    (the model's output limit) or is refused as too long is split in two, at the
+    line between the khutbahs if there is one, else at the paragraph nearest the middle.
+    """
     config = types.GenerateContentConfig(
         response_modalities=["audio"],
         speech_config=types.SpeechConfig(voice_config=types.VoiceConfig(
             prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=VOICE))))
+
+    def tts(piece):
+        """Complete WAV of the piece, or None if it is too long for one request."""
+        for wait in (0, 60, 180):  # the TTS model is often busy
+            time.sleep(wait)
+            try:
+                r = client.models.generate_content(
+                    model=TTS_MODEL, contents="## Transcript:\n" + piece, config=config)
+            except genai.errors.ClientError as e:
+                if e.code == 400:  # too long for one request
+                    log(f"  TTS refused {len(piece)} characters: {str(e)[:300]}")
+                    return None
+                log(f"  TTS failed: {str(e)[:600]}")
+                continue
+            except Exception as e:
+                log(f"  TTS failed: {str(e)[:600]}")
+                continue
+            c = r.candidates[0]
+            if c.finish_reason == types.FinishReason.MAX_TOKENS:
+                log(f"  {len(piece)} characters is too long for one request")
+                return None
+            audio = b"".join(p.inline_data.data for p in c.content.parts
+                             if p.inline_data and p.inline_data.data)
+            if audio:
+                log(f"  voiced {len(piece)} characters")
+                return audio
+            log("  TTS returned no audio")
+        sys.exit("TTS failed")
+
+    too_long = float("inf")  # shortest piece so far that didn't fit; don't try that size again
+
+    def say(piece):
+        """WAVs for the piece, splitting it until each part fits one request."""
+        nonlocal too_long
+        if len(piece) < too_long:
+            audio = tts(piece.replace("\n---\n", "\n\n"))
+            if audio:
+                return [audio]
+            too_long = len(piece)
+        if "\n---\n" in piece:
+            parts = piece.split("\n---\n", 1)
+        else:
+            paras = [p for p in piece.split("\n\n") if p.strip()]
+            if len(paras) < 2:
+                paras = re.split(r"(?<=[.?!])\s+", piece)
+            if len(paras) < 2:
+                sys.exit("TTS failed: one sentence is too long")
+            sizes = [sum(len(p) for p in paras[:i]) for i in range(1, len(paras))]
+            cut = min(range(len(sizes)), key=lambda i: abs(sizes[i] - len(piece) / 2)) + 1
+            parts = ["\n\n".join(paras[:cut]), "\n\n".join(paras[cut:])]
+        return say(parts[0].strip()) + say(parts[1].strip())
+
+    wavs = say(text)
     with tempfile.TemporaryDirectory() as tmp:
         listing = Path(tmp) / "parts.txt"
-        for i, piece in enumerate(pieces, 1):
-            log(f"  part {i}/{len(pieces)}")
-            for wait in (0, 60, 180):  # the TTS model is often busy
-                time.sleep(wait)
-                try:
-                    r = client.models.generate_content(
-                        model=TTS_MODEL, contents="## Transcript:\n" + piece, config=config)
-                    audio = b"".join(p.inline_data.data for p in r.candidates[0].content.parts
-                                     if p.inline_data and p.inline_data.data)
-                    if audio:
-                        break
-                    log("  TTS returned no audio")
-                except Exception as e:
-                    log(f"  TTS failed: {str(e)[:200]}")
-            else:
-                sys.exit("TTS failed")
+        for i, audio in enumerate(wavs, 1):
             part = Path(tmp) / f"{i:03}.wav"  # each reply is a complete WAV
             part.write_bytes(audio)
             with listing.open("a") as f:
@@ -145,7 +205,9 @@ def main():
     (OUT / "arabic.txt").write_text(arabic + "\n")
 
     log("Translating...")
-    malayalam = ask(f"Translate to Malayalam:\n\n{arabic}")
+    malayalam = ask("Translate the first khutbah and the second khutbah to Malayalam. "
+                    "Leave out the duas and the salah. Put a line with only --- between "
+                    f"the two khutbahs.\n\n{arabic}")
     (OUT / "malayalam.txt").write_text(malayalam + "\n")
 
     log("Voicing...")
