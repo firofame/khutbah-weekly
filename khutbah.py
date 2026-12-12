@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -39,9 +40,17 @@ def log(msg):
 
 
 def fetch(url):
+    """Page text; YouTube's feed often answers 5xx for a while, so retry those."""
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0", "Accept-Language": "en"})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return r.read().decode()
+    for wait in (10, 30, 60, 120, 0):
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return r.read().decode()
+        except urllib.error.HTTPError as e:
+            if e.code < 500 or not wait:
+                raise
+            log(f"  {url}: HTTP {e.code}, retrying in {wait}s")
+            time.sleep(wait)
 
 
 def latest_khutbah():
