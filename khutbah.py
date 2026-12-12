@@ -18,7 +18,6 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from google import genai
@@ -40,9 +39,9 @@ def log(msg):
 
 
 def fetch(url):
-    """Page text; YouTube's feed often answers 5xx for a while, so retry those."""
+    """Page text; retry when YouTube answers 5xx."""
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0", "Accept-Language": "en"})
-    for wait in (10, 30, 60, 120, 0):
+    for wait in (10, 30, 0):
         try:
             with urllib.request.urlopen(req, timeout=30) as r:
                 return r.read().decode()
@@ -54,18 +53,35 @@ def fetch(url):
 
 
 def latest_khutbah():
-    """(url, title) of the newest Friday khutbah in the channel's RSS feed."""
-    page = fetch(f"https://www.youtube.com/@{HANDLE}")
-    channel = (re.search(r'"externalId":"(UC[\w-]{22})"', page)
-               or re.search(r'rel="canonical" href="https://www\.youtube\.com/channel/(UC[\w-]{22})"', page)
-               ).group(1)
-    feed = ET.fromstring(fetch(f"https://www.youtube.com/feeds/videos.xml?channel_id={channel}"))
-    ns = {"a": "http://www.w3.org/2005/Atom", "yt": "http://www.youtube.com/xml/schemas/2015"}
-    for entry in feed.findall("a:entry", ns):  # newest first
-        title = entry.findtext("a:title", "", ns)
+    """(url, title) of the newest Friday khutbah on the channel's Videos tab.
+
+    YouTube's RSS feed answers 503 to GitHub's servers, but the channel page loads,
+    so this reads the video list embedded in it (newest first).
+    """
+    page = fetch(f"https://www.youtube.com/@{HANDLE}/videos")
+    start = page.index("ytInitialData = ") + len("ytInitialData = ")
+    data, _ = json.JSONDecoder().raw_decode(page, start)
+    for vid, title in videos(data):
         if re.search(r"خطب(?:ة|تي)\s+وصلاة\s+الجمعة", title):
-            return f"https://www.youtube.com/watch?v={entry.findtext('yt:videoId', '', ns)}", title
+            return f"https://www.youtube.com/watch?v={vid}", title
     sys.exit("No Friday khutbah in the channel's latest uploads")
+
+
+def videos(node):
+    """(id, title) of every video in YouTube's page data, in page order."""
+    if isinstance(node, dict):
+        title = node.get("title")
+        if "videoId" in node and isinstance(title, dict):  # videoRenderer
+            yield node["videoId"], title.get("simpleText") or "".join(
+                r.get("text", "") for r in title.get("runs", []))
+        elif "contentId" in node and "metadata" in node:  # lockupViewModel
+            meta = node["metadata"].get("lockupMetadataViewModel", {})
+            yield node["contentId"], meta.get("title", {}).get("content", "")
+        for v in node.values():
+            yield from videos(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from videos(v)
 
 
 def title_of(url):

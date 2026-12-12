@@ -8,7 +8,7 @@ Each release is tagged by Hijri date (e.g. `khutbah-1448-06-24`) and has the voi
 
 `khutbah.py` does everything:
 
-1. Finds the latest "خطبتي وصلاة الجمعة" upload from the channel's RSS feed, or takes a YouTube link.
+1. Finds the latest "خطبتي وصلاة الجمعة" upload from the channel's Videos page, or takes a YouTube link.
 2. Gives Gemini the YouTube link to transcribe the Arabic (nothing is downloaded).
 3. Translates it to Malayalam.
 4. Reads it aloud with Gemini TTS (`gemini-3.8-flash-tts`, voice Arlo) into an mp3.
