@@ -128,7 +128,7 @@ def main():
         title = title_of(url)
     else:
         url, title = latest_khutbah()
-    vid = re.search(r"(?:v=|youtu\.be/|/live/)([\w-]{11})", url).group(1)
+    vid = re.search(r"(?:v=|youtu\.be/|/live/|/shorts/)([\w-]{11})", url).group(1)
     m = re.search(r"(\d{4})/(\d{1,2})/(\d{1,2})", title)
     tag = "khutbah-" + ("{}-{:0>2}-{:0>2}".format(*m.groups()) if m else vid)
     OUT.mkdir(exist_ok=True)
